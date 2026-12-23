@@ -9,6 +9,7 @@ import {
   RecoveredFileItem,
   ScanConfig,
   ScanTelemetry,
+  SessionInfo,
 } from './types';
 
 const execFileAsync = promisify(execFile);
@@ -63,6 +64,33 @@ export function inspectPhotoRecBinary(binaryPath: string): BinaryInfo {
   }
 }
 
+export function checkSessionResume(outputDir: string): SessionInfo {
+  if (!outputDir) {
+    return { exists: false, sessionPath: '', modifiedAt: null, sizeBytes: 0, summary: null };
+  }
+  const sesPath = path.join(outputDir, 'photorec.ses');
+  if (!fs.existsSync(sesPath)) {
+    return { exists: false, sessionPath: sesPath, modifiedAt: null, sizeBytes: 0, summary: null };
+  }
+  try {
+    const stat = fs.statSync(sesPath);
+    const content = fs.readFileSync(sesPath, 'utf8');
+    const lines = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'));
+    return {
+      exists: stat.size > 0,
+      sessionPath: sesPath,
+      modifiedAt: stat.mtimeMs,
+      sizeBytes: stat.size,
+      summary: lines[0] ? lines[0].slice(0, 120) : 'Saved PhotoRec checkpoint',
+    };
+  } catch {
+    return { exists: false, sessionPath: sesPath, modifiedAt: null, sizeBytes: 0, summary: null };
+  }
+}
+
 export function buildPhotoRecCommand(config: ScanConfig, binaryInfo: BinaryInfo): {
   args: string[];
   cmdString: string;
@@ -72,8 +100,19 @@ export function buildPhotoRecCommand(config: ScanConfig, binaryInfo: BinaryInfo)
 } {
   const cmdParts: string[] = [];
 
-  if (config.partitionNumber !== null && config.partitionNumber > 0) {
-    cmdParts.push(String(config.partitionNumber));
+  // Partition table / target selection (verified against cgsecurity/testdisk src/chgarch.c & src/phcli.c)
+  if (config.partitionNumber === null) {
+    // Whole disk requires partition_none; otherwise phcli.c defaults to the 1st partition!
+    cmdParts.push(
+      config.partitionTableMode !== 'auto' ? config.partitionTableMode : 'partition_none'
+    );
+  } else {
+    if (config.partitionTableMode !== 'auto') {
+      cmdParts.push(config.partitionTableMode);
+    }
+    if (config.partitionNumber > 0) {
+      cmdParts.push(String(config.partitionNumber));
+    }
   }
 
   // Options block
@@ -81,11 +120,15 @@ export function buildPhotoRecCommand(config: ScanConfig, binaryInfo: BinaryInfo)
   cmdParts.push(config.paranoidMode);
   cmdParts.push(config.keepCorrupted ? 'keep_corrupted_file' : 'keep_corrupted_file_no');
 
-  // File format selection block
+  // File format selection block using exact PhotoRec file_list.c family tokens
   if (!config.useAllDefaultFormats && config.enabledExtensions.length > 0) {
     cmdParts.push('fileopt', 'everything', 'disable');
-    for (const ext of config.enabledExtensions) {
-      cmdParts.push(ext.toLowerCase(), 'enable');
+    const seen = new Set<string>();
+    for (const token of config.enabledExtensions) {
+      const clean = token.trim().toLowerCase();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      cmdParts.push(clean, 'enable');
     }
   }
 
@@ -251,7 +294,8 @@ export class PhotoRecManager {
     try {
       if (config.elevate && process.platform === 'win32') {
         const psArgs = built.args.map((a) => `'${a.replace(/'/g, "''")}'`).join(', ');
-        const psCmd = `$p = Start-Process -FilePath '${config.binaryPath.replace(/'/g, "''")}' -ArgumentList @(${psArgs}) -Verb RunAs -PassThru; $p.Id`;
+        const psCwd = config.outputDir.replace(/'/g, "''");
+        const psCmd = `$p = Start-Process -FilePath '${config.binaryPath.replace(/'/g, "''")}' -WorkingDirectory '${psCwd}' -ArgumentList @(${psArgs}) -Verb RunAs -PassThru; $p.Id`;
         const { stdout } = await execFileAsync(
           'powershell.exe',
           ['-NoProfile', '-NonInteractive', '-Command', psCmd],
@@ -339,31 +383,115 @@ export class PhotoRecManager {
 
     if (this.elevatedPid) {
       try {
+        // Attempt graceful close first so PhotoRec can flush photorec.ses, then force if still alive
         await execFileAsync(
           'powershell.exe',
           [
             '-NoProfile',
             '-NonInteractive',
             '-Command',
-            `Start-Process -FilePath 'taskkill.exe' -ArgumentList '/PID', '${this.elevatedPid}', '/F' -Verb RunAs -Wait`,
+            `Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-Command',"Stop-Process -Id ${this.elevatedPid} -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; if (Get-Process -Id ${this.elevatedPid} -ErrorAction SilentlyContinue) { taskkill /PID ${this.elevatedPid} /F }" -Verb RunAs -WindowStyle Hidden -Wait`,
           ],
-          { timeout: 15000 }
+          { timeout: 20000 }
         );
         this.elevatedPid = null;
         this.telemetry.state = 'stopped';
-        this.telemetry.statusMessage = 'Recovery stopped by user';
+        this.telemetry.statusMessage = 'Recovery stopped (checkpoint saved if supported)';
         this.emitTelemetry();
         this.stopPolling();
         return { ok: true };
       } catch (err) {
         return {
           ok: false,
-          error: `Could not stop elevated process (you can close the PhotoRec console window directly): ${String(err)}`,
+          error: `Could not stop elevated process (you can press Q or Ctrl+C in the PhotoRec console window to save photorec.ses cleanly): ${String(err)}`,
         };
       }
     }
 
     return { ok: true };
+  }
+
+  public async resumeSession(
+    binaryPath: string,
+    outputDir: string,
+    elevate: boolean
+  ): Promise<{ ok: boolean; error?: string }> {
+    const ses = checkSessionResume(outputDir);
+    if (!ses.exists) {
+      return { ok: false, error: 'No photorec.ses checkpoint found in this folder.' };
+    }
+    const binInfo = inspectPhotoRecBinary(binaryPath);
+    if (!binInfo.exists) {
+      return { ok: false, error: `PhotoRec binary not found at: ${binaryPath}` };
+    }
+
+    const logPath = path.join(outputDir, 'photorec.log');
+    const jsonLogPath = binInfo.supportsLogJson
+      ? path.join(outputDir, 'photorec_progress.jsonl')
+      : null;
+    const args: string[] = ['/log', '/logname', logPath];
+    if (jsonLogPath) args.push('/logjson', jsonLogPath);
+
+    this.jsonOffset = 0;
+    this.logOffset = fs.existsSync(logPath) ? fs.statSync(logPath).size : 0;
+    this.watchedOutputDir = outputDir;
+
+    this.telemetry = {
+      ...this.createIdleTelemetry(),
+      state: 'running',
+      mode: jsonLogPath ? 'logjson' : 'logfile',
+      startedAt: Date.now(),
+      pass: 1,
+      statusMessage: 'Resuming previous PhotoRec session (photorec.ses)...',
+      outputDir,
+      logPath,
+      jsonLogPath,
+    };
+    this.emitTelemetry();
+    this.emitLog('info', `Resuming session from ${ses.sessionPath}`);
+
+    try {
+      if (elevate && process.platform === 'win32') {
+        const psArgs = args.map((a) => `'${a.replace(/'/g, "''")}'`).join(', ');
+        const psCwd = outputDir.replace(/'/g, "''");
+        const psCmd = `$p = Start-Process -FilePath '${binaryPath.replace(/'/g, "''")}' -WorkingDirectory '${psCwd}' -ArgumentList @(${psArgs}) -Verb RunAs -PassThru; $p.Id`;
+        const { stdout } = await execFileAsync(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-Command', psCmd],
+          { timeout: 30000 }
+        );
+        const pid = Number(stdout.trim());
+        if (!pid || Number.isNaN(pid)) {
+          throw new Error('Elevation was cancelled.');
+        }
+        this.elevatedPid = pid;
+        this.telemetry.pid = pid;
+        this.emitTelemetry();
+      } else {
+        const child = spawn(binaryPath, args, { cwd: outputDir });
+        this.child = child;
+        this.telemetry.pid = child.pid ?? null;
+        this.emitTelemetry();
+        child.on('exit', () => {
+          this.child = null;
+          this.tailFiles();
+          this.scanGalleryNow();
+          this.telemetry.state = 'completed';
+          this.telemetry.statusMessage = 'Resumed session finished';
+          this.emitTelemetry();
+          this.stopPolling();
+        });
+      }
+
+      this.startPolling();
+      this.startGalleryWatch(outputDir);
+      return { ok: true };
+    } catch (err) {
+      this.telemetry.state = 'error';
+      this.telemetry.statusMessage = err instanceof Error ? err.message : String(err);
+      this.emitTelemetry();
+      return { ok: false, error: this.telemetry.statusMessage };
+    }
   }
 
   public watchExistingFolder(folderPath: string): GallerySnapshot {

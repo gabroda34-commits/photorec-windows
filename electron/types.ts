@@ -9,6 +9,15 @@ export interface PartitionInfo {
   type: string;
 }
 
+export interface DiskHealthInfo {
+  healthStatus: string; // Healthy | Warning | Unhealthy | Unknown
+  mediaType: string; // SSD | HDD | Unspecified
+  temperatureC: number | null;
+  wearPercent: number | null;
+  readErrorsTotal: number | null;
+  readErrorsUncorrected: number | null;
+}
+
 export interface DiskInfo {
   number: number;
   devicePath: string; // e.g. \\.\PhysicalDrive0
@@ -18,6 +27,7 @@ export interface DiskInfo {
   partitionStyle: string;
   operationalStatus: string;
   isSystem: boolean;
+  health: DiskHealthInfo;
   partitions: PartitionInfo[];
 }
 
@@ -28,17 +38,26 @@ export interface BinaryInfo {
   version: string | null;
 }
 
+export interface SessionInfo {
+  exists: boolean;
+  sessionPath: string;
+  modifiedAt: number | null;
+  sizeBytes: number;
+  summary: string | null;
+}
+
 export interface ScanConfig {
   binaryPath: string;
   sourceType: 'disk' | 'image';
-  devicePath: string; // \\.\PhysicalDriveN or path to .dd/.img/.raw/.e01
-  partitionNumber: number | null; // null = whole disk / auto
+  devicePath: string;
+  partitionNumber: number | null; // null = whole disk (partition_none)
+  partitionTableMode: 'auto' | 'partition_none' | 'partition_gpt' | 'partition_i386';
   outputDir: string;
   scanMode: 'freespace' | 'wholespace';
   paranoidMode: 'paranoid' | 'paranoid_bf' | 'paranoid_no';
   keepCorrupted: boolean;
   useAllDefaultFormats: boolean;
-  enabledExtensions: string[];
+  enabledExtensions: string[]; // exact PhotoRec file_list.c family tokens
   elevate: boolean;
 }
 
@@ -115,6 +134,8 @@ export interface OrganizeAnalysis {
   duplicateFileCount: number;
   duplicateBytesReclaimable: number;
   corruptedCount: number;
+  tinyThumbnailCount: number;
+  exifDatedCount: number;
   duplicateGroups: DuplicateGroup[];
   corruptedFiles: CorruptedFileItem[];
 }
@@ -127,15 +148,19 @@ export interface OrganizeOptions {
   skipDuplicates: boolean;
   corruptedAction: 'include' | 'quarantine' | 'skip';
   minSizeBytes: number;
+  minImageDimension: number; // e.g. 300 skips tiny 160x120 EXIF thumbnails
+  useExifDate: boolean;
 }
 
 export interface OrganizeProgress {
+  phase: 'analyzing' | 'organizing';
   processed: number;
   total: number;
   organized: number;
   skippedDuplicates: number;
   quarantined: number;
   skippedSmall: number;
+  skippedThumbnails: number;
   errors: number;
 }
 
@@ -147,6 +172,7 @@ export interface OrganizeResult {
   quarantined: number;
   skippedCorrupted: number;
   skippedSmall: number;
+  skippedThumbnails: number;
   errors: number;
+  cancelled?: boolean;
 }
-

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -7,14 +7,16 @@ import {
   FileImage,
   FolderOpen,
   HardDrive,
+  HeartPulse,
   Play,
   RefreshCw,
+  RotateCcw,
   Shield,
   Sliders,
   Terminal,
 } from 'lucide-react';
-import { ALL_COMMON_EXTENSIONS, FORMAT_PRESETS, formatBytes } from '../presets';
-import { BinaryInfo, DiskInfo, ScanConfig } from '../types';
+import { FORMAT_PRESETS, formatBytes, PHOTOREC_FAMILY_TOKENS } from '../presets';
+import { BinaryInfo, DiskInfo, ScanConfig, SessionInfo } from '../types';
 
 interface SetupViewProps {
   disks: DiskInfo[];
@@ -29,6 +31,7 @@ interface SetupViewProps {
   isRunning: boolean;
   startError: string | null;
   onStartScan: () => void;
+  onResumeSession: () => void;
   onInspectFolder: () => void;
 }
 
@@ -45,9 +48,22 @@ export const SetupView: React.FC<SetupViewProps> = ({
   isRunning,
   startError,
   onStartScan,
+  onResumeSession,
   onInspectFolder,
 }) => {
   const [showCustomExts, setShowCustomExts] = useState(false);
+  const [destFreeBytes, setDestFreeBytes] = useState<number | null>(null);
+  const [sessionInfo, setSessionInfo] = useState<SessionInfo | null>(null);
+
+  useEffect(() => {
+    if (!config.outputDir) {
+      setDestFreeBytes(null);
+      setSessionInfo(null);
+      return;
+    }
+    window.photorecAPI.getDriveFreeSpace(config.outputDir).then(setDestFreeBytes);
+    window.photorecAPI.checkSession(config.outputDir).then(setSessionInfo);
+  }, [config.outputDir]);
 
   const selectedDisk = useMemo(
     () =>
@@ -57,7 +73,6 @@ export const SetupView: React.FC<SetupViewProps> = ({
     [disks, config.sourceType, config.devicePath]
   );
 
-  // Warn if destination drive letter matches a partition on the selected source disk
   const sameDiskWarning = useMemo(() => {
     if (!selectedDisk || !config.outputDir) return false;
     const outDrive = config.outputDir.slice(0, 2).toUpperCase();
@@ -65,6 +80,20 @@ export const SetupView: React.FC<SetupViewProps> = ({
       (p) => p.driveLetter && p.driveLetter.toUpperCase() === outDrive
     );
   }, [selectedDisk, config.outputDir]);
+
+  const diskHealthWarning = useMemo(() => {
+    if (!selectedDisk) return null;
+    const h = selectedDisk.health;
+    if (h.healthStatus && h.healthStatus !== 'Healthy' && h.healthStatus !== 'Unknown') {
+      return `Drive reports SMART status "${h.healthStatus}". Consider imaging this drive first to avoid worsening bad sectors.`;
+    }
+    if (h.readErrorsUncorrected && h.readErrorsUncorrected > 0) {
+      return `Drive has ${h.readErrorsUncorrected.toLocaleString()} uncorrected read error(s). Scanning directly may stress failing sectors.`;
+    }
+    return null;
+  }, [selectedDisk]);
+
+  const lowSpaceWarning = destFreeBytes !== null && destFreeBytes < 10 * 1024 * 1024 * 1024;
 
   const activePresetId = useMemo(() => {
     if (config.useAllDefaultFormats) return 'all';
@@ -85,10 +114,10 @@ export const SetupView: React.FC<SetupViewProps> = ({
     }
   };
 
-  const toggleExtension = (ext: string) => {
+  const toggleExtension = (token: string) => {
     const set = new Set(config.enabledExtensions);
-    if (set.has(ext)) set.delete(ext);
-    else set.add(ext);
+    if (set.has(token)) set.delete(token);
+    else set.add(token);
     onChangeConfig({
       useAllDefaultFormats: set.size === 0,
       enabledExtensions: Array.from(set),
@@ -129,7 +158,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
             <Cpu className="h-4 w-4" />
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                 PhotoRec Engine
               </span>
@@ -207,6 +236,13 @@ export const SetupView: React.FC<SetupViewProps> = ({
               </div>
             </div>
 
+            {diskHealthWarning && (
+              <div className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                <HeartPulse className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
+                <span>{diskHealthWarning}</span>
+              </div>
+            )}
+
             {config.sourceType === 'image' && (
               <div className="flex items-center justify-between rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3.5 py-2.5">
                 <div className="min-w-0">
@@ -240,6 +276,12 @@ export const SetupView: React.FC<SetupViewProps> = ({
               {disks.map((disk) => {
                 const isDiskSelected =
                   config.sourceType === 'disk' && config.devicePath === disk.devicePath;
+                const isHealthy = disk.health?.healthStatus === 'Healthy';
+                const hasErrors =
+                  (disk.health?.readErrorsUncorrected ?? 0) > 0 ||
+                  (disk.health?.healthStatus &&
+                    disk.health.healthStatus !== 'Healthy' &&
+                    disk.health.healthStatus !== 'Unknown');
                 return (
                   <div
                     key={disk.devicePath}
@@ -262,15 +304,32 @@ export const SetupView: React.FC<SetupViewProps> = ({
                       className="w-full flex items-center justify-between px-3.5 py-2.5 text-left cursor-pointer"
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-xs font-semibold text-white truncate">
                             Disk {disk.number}: {disk.friendlyName}
                           </span>
                           <span className="rounded bg-white/8 px-1.5 py-0.5 text-[10px] font-mono text-slate-300">
-                            {disk.busType}
+                            {disk.health?.mediaType && disk.health.mediaType !== 'Unspecified'
+                              ? `${disk.busType} · ${disk.health.mediaType}`
+                              : disk.busType}
                           </span>
                           <span className="rounded bg-white/8 px-1.5 py-0.5 text-[10px] font-mono text-slate-400">
                             {disk.partitionStyle}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                              hasErrors
+                                ? 'bg-rose-500/20 text-rose-300'
+                                : isHealthy
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-white/8 text-slate-400'
+                            }`}
+                          >
+                            SMART: {disk.health?.healthStatus ?? 'Unknown'}
+                            {disk.health?.temperatureC ? ` · ${disk.health.temperatureC}°C` : ''}
+                            {disk.health?.wearPercent !== null && disk.health?.wearPercent !== undefined
+                              ? ` · Wear ${disk.health.wearPercent}%`
+                              : ''}
                           </span>
                           {disk.isSystem && (
                             <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
@@ -293,10 +352,28 @@ export const SetupView: React.FC<SetupViewProps> = ({
                     </button>
 
                     {/* Partitions */}
-                    {isDiskSelected && disk.partitions.length > 0 && (
-                      <div className="border-t border-white/8 px-3.5 py-2.5 space-y-1.5 bg-black/20 rounded-b-lg">
-                        <div className="text-[11px] font-medium text-slate-400 mb-1">
-                          Target Partition (optional — select one or scan Whole Disk):
+                    {isDiskSelected && (
+                      <div className="border-t border-white/8 px-3.5 py-2.5 space-y-2 bg-black/20 rounded-b-lg">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-slate-400">
+                            Target Partition (Whole Disk uses <code className="text-cyan-300">partition_none</code>):
+                          </span>
+                          <select
+                            value={config.partitionTableMode}
+                            onChange={(e) =>
+                              onChangeConfig({
+                                partitionTableMode: e.target
+                                  .value as ScanConfig['partitionTableMode'],
+                              })
+                            }
+                            className="rounded border border-white/10 bg-[#090b10] px-2 py-0.5 text-[11px] text-slate-300 focus:outline-none"
+                            title="Override PhotoRec partition table parser (useful for RAW/corrupted disks)"
+                          >
+                            <option value="auto">Table: Auto</option>
+                            <option value="partition_none">Table: None (Whole/RAW)</option>
+                            <option value="partition_gpt">Table: GPT</option>
+                            <option value="partition_i386">Table: MBR (i386)</option>
+                          </select>
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           <button
@@ -308,7 +385,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
                                 : 'bg-white/6 text-slate-300 hover:bg-white/12'
                             }`}
                           >
-                            Whole Disk
+                            Whole Disk (RAW)
                           </button>
                           {disk.partitions.map((p) => {
                             const selected = config.partitionNumber === p.partitionNumber;
@@ -350,12 +427,23 @@ export const SetupView: React.FC<SetupViewProps> = ({
                 <FolderOpen className="h-4 w-4 text-emerald-400" />
                 <h2 className="text-sm font-semibold text-white">2. Recovery Destination Folder</h2>
               </div>
-              <button
-                onClick={handlePickOutput}
-                className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10 transition cursor-pointer"
-              >
-                Browse Folder...
-              </button>
+              <div className="flex items-center gap-2">
+                {destFreeBytes !== null && (
+                  <span
+                    className={`font-mono text-[11px] ${
+                      lowSpaceWarning ? 'text-amber-300' : 'text-emerald-300'
+                    }`}
+                  >
+                    {formatBytes(destFreeBytes)} free
+                  </span>
+                )}
+                <button
+                  onClick={handlePickOutput}
+                  className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10 transition cursor-pointer"
+                >
+                  Browse Folder...
+                </button>
+              </div>
             </div>
             <input
               type="text"
@@ -374,6 +462,38 @@ export const SetupView: React.FC<SetupViewProps> = ({
                 </span>
               </div>
             )}
+            {lowSpaceWarning && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
+                <span>
+                  Destination drive has less than 10 GB free ({formatBytes(destFreeBytes)}). Large
+                  recoveries may stop early with ENOSPC.
+                </span>
+              </div>
+            )}
+            {sessionInfo?.exists && (
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-cyan-200">
+                    Saved PhotoRec Checkpoint Found (photorec.ses)
+                  </div>
+                  <div className="truncate font-mono text-[11px] text-slate-300 mt-0.5">
+                    {sessionInfo.modifiedAt
+                      ? `Last saved ${new Date(sessionInfo.modifiedAt).toLocaleString()}`
+                      : sessionInfo.summary}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={onResumeSession}
+                  className="inline-flex items-center gap-1.5 shrink-0 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:brightness-110 transition cursor-pointer disabled:opacity-40"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Resume Session
+                </button>
+              </div>
+            )}
           </section>
         </div>
 
@@ -384,13 +504,13 @@ export const SetupView: React.FC<SetupViewProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <FileImage className="h-4 w-4 text-violet-400" />
-                <h2 className="text-sm font-semibold text-white">3. File-Type Filter Presets</h2>
+                <h2 className="text-sm font-semibold text-white">3. File-Type Family Presets</h2>
               </div>
               <button
                 onClick={() => setShowCustomExts((v) => !v)}
                 className="text-xs text-cyan-400 hover:text-cyan-300 cursor-pointer"
               >
-                {showCustomExts ? 'Hide extensions' : 'Customize extensions'}
+                {showCustomExts ? 'Hide tokens' : 'Customize PhotoRec tokens'}
               </button>
             </div>
 
@@ -422,8 +542,8 @@ export const SetupView: React.FC<SetupViewProps> = ({
                 <div className="flex items-center justify-between text-[11px] text-slate-400">
                   <span>
                     {config.useAllDefaultFormats
-                      ? 'Using all default PhotoRec formats'
-                      : `${config.enabledExtensions.length} extension(s) selected`}
+                      ? 'Using all default PhotoRec families'
+                      : `${config.enabledExtensions.length} verified PhotoRec token(s)`}
                   </span>
                   {!config.useAllDefaultFormats && (
                     <button
@@ -436,22 +556,23 @@ export const SetupView: React.FC<SetupViewProps> = ({
                     </button>
                   )}
                 </div>
-                <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
-                  {ALL_COMMON_EXTENSIONS.map((ext) => {
+                <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+                  {PHOTOREC_FAMILY_TOKENS.map(({ token, covers }) => {
                     const checked =
-                      !config.useAllDefaultFormats && config.enabledExtensions.includes(ext);
+                      !config.useAllDefaultFormats && config.enabledExtensions.includes(token);
                     return (
                       <button
-                        key={ext}
+                        key={token}
                         type="button"
-                        onClick={() => toggleExtension(ext)}
+                        title={covers}
+                        onClick={() => toggleExtension(token)}
                         className={`rounded px-2 py-0.5 font-mono text-[11px] transition cursor-pointer ${
                           checked
                             ? 'bg-cyan-500 text-slate-950 font-semibold'
                             : 'bg-white/6 text-slate-300 hover:bg-white/12'
                         }`}
                       >
-                        .{ext}
+                        {token}
                       </button>
                     );
                   })}

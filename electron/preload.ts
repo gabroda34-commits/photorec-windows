@@ -10,6 +10,7 @@ import {
   OrganizeResult,
   ScanConfig,
   ScanTelemetry,
+  SessionInfo,
 } from './types';
 
 const api = {
@@ -18,6 +19,16 @@ const api = {
   inspectBinary: (binaryPath: string): Promise<BinaryInfo> =>
     ipcRenderer.invoke('binary:inspect', binaryPath),
   listDisks: (): Promise<DiskInfo[]> => ipcRenderer.invoke('drives:list'),
+  getDriveFreeSpace: (targetPath: string): Promise<number | null> =>
+    ipcRenderer.invoke('drives:freeSpace', targetPath),
+  checkSession: (outputDir: string): Promise<SessionInfo> =>
+    ipcRenderer.invoke('scan:checkSession', outputDir),
+  resumeSession: (
+    binaryPath: string,
+    outputDir: string,
+    elevate: boolean
+  ): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('scan:resume', binaryPath, outputDir, elevate),
   pickImageFile: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickImage'),
   pickOutputFolder: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickFolder'),
   pickBinaryFile: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickBinary'),
@@ -40,6 +51,7 @@ const api = {
     ipcRenderer.invoke('organize:analyze', sourceDir),
   runOrganize: (options: OrganizeOptions): Promise<OrganizeResult> =>
     ipcRenderer.invoke('organize:run', options),
+  cancelOrganize: (): Promise<boolean> => ipcRenderer.invoke('organize:cancel'),
 
   onTelemetry: (cb: (t: ScanTelemetry) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, data: ScanTelemetry) => cb(data);

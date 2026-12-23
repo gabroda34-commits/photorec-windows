@@ -60,6 +60,7 @@ export default function App() {
     sourceType: 'disk',
     devicePath: '',
     partitionNumber: null,
+    partitionTableMode: 'auto',
     outputDir: '',
     scanMode: 'freespace',
     paranoidMode: 'paranoid',
@@ -150,6 +151,21 @@ export default function App() {
     const res = await window.photorecAPI.startScan(config);
     if (!res.ok) {
       setStartError(res.error ?? 'Failed to start PhotoRec.');
+      return;
+    }
+    setTab('dashboard');
+  };
+
+  const handleResumeSession = async () => {
+    setStartError(null);
+    setLogs([]);
+    const res = await window.photorecAPI.resumeSession(
+      config.binaryPath,
+      config.outputDir,
+      config.elevate
+    );
+    if (!res.ok) {
+      setStartError(res.error ?? 'Failed to resume PhotoRec session.');
       return;
     }
     setTab('dashboard');
@@ -306,6 +322,7 @@ export default function App() {
               isRunning={isRunning}
               startError={startError}
               onStartScan={handleStartScan}
+              onResumeSession={handleResumeSession}
               onInspectFolder={handleInspectFolder}
             />
           )}

@@ -9,6 +9,15 @@ export interface PartitionInfo {
   type: string;
 }
 
+export interface DiskHealthInfo {
+  healthStatus: string;
+  mediaType: string;
+  temperatureC: number | null;
+  wearPercent: number | null;
+  readErrorsTotal: number | null;
+  readErrorsUncorrected: number | null;
+}
+
 export interface DiskInfo {
   number: number;
   devicePath: string;
@@ -18,6 +27,7 @@ export interface DiskInfo {
   partitionStyle: string;
   operationalStatus: string;
   isSystem: boolean;
+  health: DiskHealthInfo;
   partitions: PartitionInfo[];
 }
 
@@ -28,11 +38,20 @@ export interface BinaryInfo {
   version: string | null;
 }
 
+export interface SessionInfo {
+  exists: boolean;
+  sessionPath: string;
+  modifiedAt: number | null;
+  sizeBytes: number;
+  summary: string | null;
+}
+
 export interface ScanConfig {
   binaryPath: string;
   sourceType: 'disk' | 'image';
   devicePath: string;
   partitionNumber: number | null;
+  partitionTableMode: 'auto' | 'partition_none' | 'partition_gpt' | 'partition_i386';
   outputDir: string;
   scanMode: 'freespace' | 'wholespace';
   paranoidMode: 'paranoid' | 'paranoid_bf' | 'paranoid_no';
@@ -115,6 +134,8 @@ export interface OrganizeAnalysis {
   duplicateFileCount: number;
   duplicateBytesReclaimable: number;
   corruptedCount: number;
+  tinyThumbnailCount: number;
+  exifDatedCount: number;
   duplicateGroups: DuplicateGroup[];
   corruptedFiles: CorruptedFileItem[];
 }
@@ -127,15 +148,19 @@ export interface OrganizeOptions {
   skipDuplicates: boolean;
   corruptedAction: 'include' | 'quarantine' | 'skip';
   minSizeBytes: number;
+  minImageDimension: number;
+  useExifDate: boolean;
 }
 
 export interface OrganizeProgress {
+  phase: 'analyzing' | 'organizing';
   processed: number;
   total: number;
   organized: number;
   skippedDuplicates: number;
   quarantined: number;
   skippedSmall: number;
+  skippedThumbnails: number;
   errors: number;
 }
 
@@ -147,7 +172,9 @@ export interface OrganizeResult {
   quarantined: number;
   skippedCorrupted: number;
   skippedSmall: number;
+  skippedThumbnails: number;
   errors: number;
+  cancelled?: boolean;
 }
 
 export interface PhotoRecAPI {
@@ -155,6 +182,13 @@ export interface PhotoRecAPI {
   getDefaultBinaryPath: () => Promise<string>;
   inspectBinary: (binaryPath: string) => Promise<BinaryInfo>;
   listDisks: () => Promise<DiskInfo[]>;
+  getDriveFreeSpace: (targetPath: string) => Promise<number | null>;
+  checkSession: (outputDir: string) => Promise<SessionInfo>;
+  resumeSession: (
+    binaryPath: string,
+    outputDir: string,
+    elevate: boolean
+  ) => Promise<{ ok: boolean; error?: string }>;
   pickImageFile: () => Promise<string | null>;
   pickOutputFolder: () => Promise<string | null>;
   pickBinaryFile: () => Promise<string | null>;
@@ -169,6 +203,7 @@ export interface PhotoRecAPI {
   openExternalFile: (filePath: string) => Promise<void>;
   analyzeFolder: (sourceDir: string) => Promise<OrganizeAnalysis>;
   runOrganize: (options: OrganizeOptions) => Promise<OrganizeResult>;
+  cancelOrganize: () => Promise<boolean>;
   onTelemetry: (cb: (t: ScanTelemetry) => void) => () => void;
   onLog: (cb: (entry: LogEntry) => void) => () => void;
   onGallery: (cb: (snapshot: GallerySnapshot) => void) => () => void;

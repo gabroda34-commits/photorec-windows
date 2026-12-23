@@ -2,10 +2,11 @@ import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'elect
 import fs from 'fs';
 import path from 'path';
 import { pathToFileURL } from 'url';
-import { isRunningAsAdmin, listWindowsDisks } from './drives';
-import { analyzeRecoveryFolder, runOrganize } from './organizer';
+import { getDriveFreeSpace, isRunningAsAdmin, listWindowsDisks } from './drives';
+import { analyzeRecoveryFolder, cancelOrganizerTask, runOrganize } from './organizer';
 import {
   buildPhotoRecCommand,
+  checkSessionResume,
   inspectPhotoRecBinary,
   PhotoRecManager,
 } from './photorecRunner';
@@ -95,6 +96,19 @@ app.whenReady().then(() => {
     inspectPhotoRecBinary(binaryPath)
   );
   ipcMain.handle('drives:list', () => listWindowsDisks());
+  ipcMain.handle('drives:freeSpace', (_e, targetPath: string) =>
+    getDriveFreeSpace(targetPath)
+  );
+  ipcMain.handle('scan:checkSession', (_e, outputDir: string) =>
+    checkSessionResume(outputDir)
+  );
+  ipcMain.handle(
+    'scan:resume',
+    (_e, binaryPath: string, outputDir: string, elevate: boolean) => {
+      if (!manager) return { ok: false, error: 'Manager not initialized' };
+      return manager.resumeSession(binaryPath, outputDir, elevate);
+    }
+  );
 
   ipcMain.handle('dialog:pickImage', async () => {
     const res = await dialog.showOpenDialog({
@@ -173,7 +187,9 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('organize:analyze', (_e, sourceDir: string) => {
-    return analyzeRecoveryFolder(sourceDir);
+    return analyzeRecoveryFolder(sourceDir, (p) => {
+      mainWindow?.webContents.send('photorec:organizeProgress', p);
+    });
   });
 
   ipcMain.handle('organize:run', (_e, options: OrganizeOptions) => {
@@ -181,6 +197,8 @@ app.whenReady().then(() => {
       mainWindow?.webContents.send('photorec:organizeProgress', p);
     });
   });
+
+  ipcMain.handle('organize:cancel', () => cancelOrganizerTask());
 
   createWindow();
 
